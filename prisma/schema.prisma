@@ -1,0 +1,171 @@
+// ========================================================
+// FITUR INTI: CONFIG DATABASE & PRISMA SCHEMA (MONGODB ORM)
+// ========================================================
+// Mengatur driver database MongoDB (datasource db) dan pemodelan tabel
+// untuk pengguna, unit kerja, layanan, tiket, dan notifikasi.
+// 
+// Lokasi file: prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+// ── Enums ──────────────────────────────────────────
+
+enum Peran {
+  administrator // Administrator Sistem
+  operator      // Operator Layanan
+  pengguna       // Pengguna (Mahasiswa)
+}
+
+enum StatusTiket {
+  MASUK
+  DIPROSES
+  TERTUNDA
+  MENUNGGU_KONFIRMASI
+  DITUTUP
+  KOMPLAIN
+  DIBATALKAN
+}
+
+enum Prioritas {
+  RENDAH
+  SEDANG
+  TINGGI
+  KRITIS
+}
+
+// ── Models ─────────────────────────────────────────
+
+model Pengguna {
+  id          String    @id @default(auto()) @map("_id") @db.ObjectId
+  nomorInduk  String    @unique // NIM / NIP / NIK
+  namaLengkap String
+  sandiHash   String // bcrypt hashed
+  peran       Peran
+  unitKerjaId String?   @db.ObjectId
+  unitKerja   UnitKerja? @relation(fields: [unitKerjaId], references: [id])
+  dihapus     DateTime?
+  dihapusOleh String?
+  dibuat      DateTime  @default(now())
+
+  tiketDitangani Tiket[] @relation("penanggungjawab")
+  notifikasi     Notifikasi[]
+}
+
+model UnitKerja {
+  id          String    @id @default(auto()) @map("_id") @db.ObjectId
+  nama        String    @unique
+  dihapus     DateTime?
+  dihapusOleh String?
+  dibuat      DateTime  @default(now())
+
+  pengguna Pengguna[]
+  layanan  Layanan[]
+  tiket    Tiket[]
+}
+
+model Layanan {
+  id               String    @id @default(auto()) @map("_id") @db.ObjectId
+  namaLayanan      String
+  unitKerjaId      String    @db.ObjectId
+  unitKerja        UnitKerja @relation(fields: [unitKerjaId], references: [id])
+  aktif               Boolean   @default(true)
+  aksesTamu           Boolean   @default(false) // Bisa diakses tamu publik?
+  isPublic            Boolean   @default(false) // Tampil di papan transparansi publik?
+  wajibLampiranOutput Boolean   @default(false) // true = Wajib diunggah operator sebelum tiket selesai, false = Opsional
+  strukturFormulir    Json      // FormField[] — dynamic form definition
+  prioritas           Prioritas @default(SEDANG) // Prioritas bawaan untuk layanan ini
+  dihapus             DateTime?
+  dibuat              DateTime  @default(now())
+}
+
+model Tiket {
+  id        String @id @default(auto()) @map("_id") @db.ObjectId
+  nomorTiket String @unique // TKT-XXXXXX
+
+  // Relasi unit kerja
+  unitKerjaId   String    @db.ObjectId
+  unitKerja     UnitKerja @relation(fields: [unitKerjaId], references: [id])
+
+  // Snapshot (frozen saat pembuatan — Point-in-Time)
+  namaLayanan      String
+  namaUnitKerja    String
+  snapshotFormulir Json // FormField[] frozen copy
+
+  // Identitas Pengguna
+  penggunaNomorInduk String?  // null = tamu publik
+  penggunaNama       String
+  adalahTamu        Boolean  @default(false)
+  namaTamu          String?
+  kontakTamu        String?
+  pinTamuHash       String?  // bcrypt hashed PIN
+
+  // Status & Prioritas
+  status      StatusTiket @default(MASUK)
+  prioritas   Prioritas   @default(SEDANG)
+  dataDinamis Json // { [fieldId]: value }
+
+  // Penugasan
+  penanggungjawabId String?   @db.ObjectId
+  penanggungjawab   Pengguna? @relation("penanggungjawab", fields: [penanggungjawabId], references: [id])
+
+  // Riwayat
+  riwayatStatus Json // RiwayatStatusEntry[]
+
+  // Privasi
+  sembunyikanDariPublik Boolean @default(false)
+
+  // Justifikasi Status & SLA Pause
+  alasanPembatalan    String?
+  catatanPenyelesaian String?
+  alasanKomplain      String?
+  alasanTertunda      String?
+  slaTertundaSejak    DateTime?
+  totalSlaTertunda    Int       @default(0) // Disimpan dalam satuan menit
+
+  // Lampiran INPUT dari pelapor
+  lampiran       Json? // LampiranEntry[] — { fieldId, url, namaFile, mimeType }[]
+
+  // Lampiran OUTPUT dari operator (dokumen hasil layanan)
+  lampiranOutput Json? // LampiranOutputEntry[] — { url, namaFile, mimeType, ukuranBytes, diunggahOleh, diunggahPada }[]
+
+  // Waktu
+  dibuat       DateTime  @default(now())
+  diperbarui   DateTime  @updatedAt
+  diselesaikan DateTime? // Untuk kalkulasi SLA
+  ditutup      DateTime?
+
+  @@index([unitKerjaId, status])
+  @@index([penggunaNomorInduk])
+  @@index([status, diselesaikan])
+}
+
+// ── Notifikasi ─────────────────────────────────────
+
+enum JenisNotifikasi {
+  INFO
+  WARNING
+  DANGER
+  SUCCESS
+}
+
+model Notifikasi {
+  id              String          @id @default(auto()) @map("_id") @db.ObjectId
+  penggunaId      String          @db.ObjectId
+  pengguna        Pengguna        @relation(fields: [penggunaId], references: [id])
+  tiketId         String?         @db.ObjectId
+  judul           String
+  pesan           String
+  jenisNotifikasi JenisNotifikasi @default(INFO)
+  dibaca          Boolean         @default(false)
+  dibuat          DateTime        @default(now())
+
+  @@index([penggunaId, dibaca])
+  @@index([penggunaId, dibuat])
+}
